@@ -1,0 +1,106 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: example-app
+  namespace: argocd
+spec:
+  project: default
+  
+  source:
+    repoURL: https://github.com/your-org/your-repo.git
+    targetRevision: main
+    path: k8s/overlays/production
+    # For Helm charts:
+    # chart: my-chart
+    # helm:
+    #   values: |
+    #     replicaCount: 3
+    #     image:
+    #       tag: v1.0.0
+    
+    # For Kustomize:
+    # kustomize:
+    #   images:
+    #     - name: myapp
+    #       newTag: v1.0.0
+  
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  
+  syncPolicy:
+    automated:
+      prune: true      # Delete resources not in Git
+      selfHeal: true   # Sync when cluster differs from Git
+      allow:
+        empty: false
+    syncOptions:
+      - CreateNamespace=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m
+  
+  # Health assessment
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas
+---
+# Application Set for multiple deployments
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: example-appset
+  namespace: argocd
+spec:
+  generators:
+    # Git generator - creates apps from Git directories
+    - git:
+        repoURL: https://github.com/your-org/your-repo.git
+        revision: main
+        directories:
+          - path: 'apps/*'
+  
+  template:
+    metadata:
+      name: '{{path.basename}}'
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/your-org/your-repo.git
+        targetRevision: main
+        path: '{{path}}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{path.basename}}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+---
+# AppProject for RBAC
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: team-project
+  namespace: argocd
+spec:
+  description: Team Project
+  sourceRepos:
+    - 'https://github.com/your-org/*'
+    - 'https://charts.example.com'
+  destinations:
+    - namespace: 'team-*'
+      server: https://kubernetes.default.svc
+  clusterResourceBlacklist:
+    - group: '*'
+      kind: Cluster
+  namespaceResourceBlacklist:
+    - group: '*'
+      kind: Namespace

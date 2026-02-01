@@ -1,0 +1,100 @@
+# Storage Class for EKS EBS volumes
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: ebs-sc
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  iops: "3000"
+  throughput: "125"
+  encrypted: "true"
+allowVolumeExpansion: true
+volumeBindingMode: WaitForFirstConsumer
+---
+# Network Policy for Argo CD
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: argocd-network-policy
+  namespace: argocd
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: argocd
+      ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8081
+        - protocol: TCP
+          port: 8082
+  egress:
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+    - to:
+        - podSelector: {}
+---
+# ResourceQuota for Argo CD namespace
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: argocd-quota
+  namespace: argocd
+spec:
+  hard:
+    requests.cpu: "4"
+    requests.memory: "4Gi"
+    limits.cpu: "8"
+    limits.memory: "8Gi"
+    pods: "50"
+---
+# OIDC Configuration for SSO (optional)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+data:
+  # OAuth2 OIDC Configuration (AWS Cognito, Okta, etc.)
+  oidc.config: |
+    name: Cognito
+    issuer: https://cognito-idp.region.amazonaws.com/region_PoolId
+    clientID: YOUR_CLIENT_ID
+    clientSecret: $oidc.cognito.clientSecret
+    requestedScopes:
+      - openid
+      - profile
+      - email
+    requestedIDTokenClaims:
+      groups_claim: cognito:groups
+  
+  # URL configuration
+  url: https://argocd.example.com
+  
+  # Application defaults
+  application.instanceLabelKey: argocd.argoproj.io/instance
+  
+  # Server configuration
+  server.x_frame_options: sameorigin
+---
+# Secret for OIDC client
+apiVersion: v1
+kind: Secret
+metadata:
+  name: argocd-secret
+  namespace: argocd
+type: Opaque
+stringData:
+  oidc.cognito.clientSecret: YOUR_CLIENT_SECRET

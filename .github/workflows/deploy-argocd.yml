@@ -1,0 +1,124 @@
+name: Deploy Argo CD to EKS
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'install-argocd.sh'
+      - 'values.yaml'
+      - 'manifests/**'
+      - '.github/workflows/deploy-argocd.yml'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy to'
+        required: true
+        default: 'dev'
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+
+env:
+  AWS_REGION: us-east-1
+  EKS_CLUSTER_NAME: my-eks-cluster
+
+jobs:
+  deploy-argocd:
+    runs-on: ubuntu-latest
+    
+    permissions:
+      contents: read
+      id-token: write
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsRole
+          aws-region: ${{ env.AWS_REGION }}
+      
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ env.EKS_CLUSTER_NAME }}
+      
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v3
+      
+      - name: Install Helm
+        uses: azure/setup-helm@v3
+        with:
+          version: 'latest'
+      
+      - name: Add Argo Helm repository
+        run: |
+          helm repo add argo https://argoproj.github.io/argo-helm
+          helm repo update
+      
+      - name: Create namespace
+        run: |
+          kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
+      
+      - name: Deploy Argo CD using Helm
+        run: |
+          helm upgrade --install argocd argo/argo-cd \
+            --namespace argocd \
+            --version 7.0.0 \
+            -f values.yaml
+      
+      - name: Apply Argo CD manifests
+        run: |
+          kubectl apply -f manifests/argocd-core.yaml
+          kubectl apply -f manifests/argocd-addons.yaml
+      
+      - name: Wait for Argo CD to be ready
+        run: |
+          kubectl rollout status deployment/argocd-server -n argocd --timeout=5m
+          kubectl rollout status statefulset/argocd-application-controller -n argocd --timeout=5m
+      
+      - name: Get Argo CD URL
+        run: |
+          echo "Argo CD Server URL:"
+          kubectl get svc argocd-server-lb -n argocd -o wide
+      
+      - name: Get initial admin password
+        id: password
+        run: |
+          PASSWORD=$(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)
+          echo "password=$PASSWORD" >> $GITHUB_OUTPUT
+      
+      - name: Notify deployment
+        run: |
+          echo "✅ Argo CD deployed successfully"
+          echo "Admin Password: ${{ steps.password.outputs.password }}"
+
+  validate-manifests:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Install kubeval
+        run: |
+          wget https://github.com/instrumenta/kubeval/releases/latest/download/kubeval-linux-amd64.tar.gz
+          tar xf kubeval-linux-amd64.tar.gz
+          sudo mv kubeval /usr/local/bin
+      
+      - name: Validate Kubernetes manifests
+        run: |
+          kubeval manifests/*.yaml
+      
+      - name: Install Helm
+        uses: azure/setup-helm@v3
+      
+      - name: Lint Helm chart
+        run: |
+          helm lint --values values.yaml

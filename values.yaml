@@ -1,0 +1,111 @@
+# Argo CD Helm Values for EKS
+# This configuration is optimized for AWS EKS
+
+global:
+  domain: argocd.example.com  # Replace with your domain
+
+configs:
+  params:
+    server.insecure: false
+    server.disable.auth: false
+    application.instanceLabelKey: argocd.argoproj.io/instance
+  rbac:
+    create: true
+
+server:
+  replicas: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 80
+  
+  service:
+    type: LoadBalancer  # Use LoadBalancer for AWS NLB/ALB
+    # OR use ClusterIP with Ingress for more control
+    # type: ClusterIP
+    annotations:
+      # For NLB
+      service.beta.kubernetes.io/aws-load-balancer-type: nlb
+      service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+  
+  ingress:
+    enabled: false  # Set to true if using Ingress instead of LoadBalancer
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+    hosts:
+      - argocd.example.com
+    tls:
+      - secretName: argocd-tls
+        hosts:
+          - argocd.example.com
+  
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 250m
+      memory: 256Mi
+
+repoServer:
+  replicas: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 80
+  
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 1024Mi
+    requests:
+      cpu: 500m
+      memory: 512Mi
+
+applicationController:
+  replicas: 2
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 1024Mi
+    requests:
+      cpu: 500m
+      memory: 512Mi
+
+dex:
+  enabled: true
+  resources:
+    limits:
+      cpu: 100m
+      memory: 128Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi
+
+redis:
+  enabled: true
+  resources:
+    limits:
+      cpu: 200m
+      memory: 256Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+notifications:
+  enabled: true
+
+# Storage configuration for EKS
+persistence:
+  enabled: true
+  storageClassName: ebs-sc  # Use EBS storage class (or gp2, gp3)
+  size: 10Gi
+  accessMode: ReadWriteOnce
+
+# Optional: Enable with cert-manager for TLS
+# certManager:
+#   enabled: true
+#   annotations:
+#     cert-manager.io/cluster-issuer: letsencrypt-prod

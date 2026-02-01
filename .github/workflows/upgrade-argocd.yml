@@ -1,0 +1,143 @@
+name: Update Argo CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      argocd-version:
+        description: 'Argo CD version to upgrade to'
+        required: true
+        type: string
+      dry-run:
+        description: 'Perform dry run'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+
+env:
+  AWS_REGION: us-east-1
+  EKS_CLUSTER_NAME: my-eks-cluster
+
+jobs:
+  upgrade-argocd:
+    runs-on: ubuntu-latest
+    
+    permissions:
+      contents: read
+      id-token: write
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsRole
+          aws-region: ${{ env.AWS_REGION }}
+      
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ env.EKS_CLUSTER_NAME }}
+      
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v3
+      
+      - name: Install Helm
+        uses: azure/setup-helm@v3
+      
+      - name: Add Argo Helm repository
+        run: |
+          helm repo add argo https://argoproj.github.io/argo-helm
+          helm repo update
+      
+      - name: Backup current Argo CD configuration
+        run: |
+          kubectl get all -n argocd -o yaml > /tmp/argocd-backup-$(date +%Y%m%d-%H%M%S).yaml
+          echo "Backup created"
+      
+      - name: Upload backup
+        uses: actions/upload-artifact@v3
+        with:
+          name: argocd-backup
+          path: /tmp/argocd-backup-*.yaml
+      
+      - name: Perform dry-run upgrade
+        if: github.event.inputs.dry-run == 'true'
+        run: |
+          helm upgrade --install argocd argo/argo-cd \
+            --namespace argocd \
+            --version ${{ github.event.inputs.argocd-version }} \
+            -f values.yaml \
+            --dry-run \
+            --debug
+      
+      - name: Upgrade Argo CD
+        if: github.event.inputs.dry-run == 'false'
+        run: |
+          helm upgrade --install argocd argo/argo-cd \
+            --namespace argocd \
+            --version ${{ github.event.inputs.argocd-version }} \
+            -f values.yaml \
+            --wait \
+            --timeout 10m
+      
+      - name: Wait for rollout
+        if: github.event.inputs.dry-run == 'false'
+        run: |
+          kubectl rollout status deployment/argocd-server -n argocd --timeout=5m
+          kubectl rollout status statefulset/argocd-application-controller -n argocd --timeout=5m
+      
+      - name: Verify upgrade
+        if: github.event.inputs.dry-run == 'false'
+        run: |
+          echo "=== Argo CD Version ==="
+          kubectl describe deployment argocd-server -n argocd | grep Image
+          
+          echo "=== Pod Status ==="
+          kubectl get pods -n argocd
+
+  test-connectivity:
+    needs: upgrade-argocd
+    runs-on: ubuntu-latest
+    
+    permissions:
+      contents: read
+      id-token: write
+    
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsRole
+          aws-region: ${{ env.AWS_REGION }}
+      
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ env.EKS_CLUSTER_NAME }}
+      
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v3
+      
+      - name: Install Argo CD CLI
+        run: |
+          curl -sSL -o /usr/local/bin/argocd https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64
+          chmod +x /usr/local/bin/argocd
+      
+      - name: Get Argo CD admin password
+        id: argocd-password
+        run: |
+          PASSWORD=$(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)
+          echo "password=$PASSWORD" >> $GITHUB_OUTPUT
+      
+      - name: Test Argo CD connectivity
+        run: |
+          ARGOCD_SERVER=$(kubectl get svc argocd-server -n argocd -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+          argocd login $ARGOCD_SERVER --insecure --username admin --password ${{ steps.argocd-password.outputs.password }}
+          argocd account list

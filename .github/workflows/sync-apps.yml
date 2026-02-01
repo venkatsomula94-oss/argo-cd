@@ -1,0 +1,145 @@
+name: Sync Argo CD Applications
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'manifests/example-applications.yaml'
+      - 'apps/**'
+      - '.github/workflows/sync-apps.yml'
+  schedule:
+    - cron: '0 */6 * * *'  # Every 6 hours
+  workflow_dispatch:
+    inputs:
+      app-name:
+        description: 'Application to sync (leave empty for all)'
+        required: false
+        type: string
+
+env:
+  AWS_REGION: us-east-1
+  EKS_CLUSTER_NAME: my-eks-cluster
+
+jobs:
+  sync-applications:
+    runs-on: ubuntu-latest
+    
+    permissions:
+      contents: read
+      id-token: write
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsRole
+          aws-region: ${{ env.AWS_REGION }}
+      
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ env.EKS_CLUSTER_NAME }}
+      
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v3
+      
+      - name: Install Argo CD CLI
+        run: |
+          curl -sSL -o /usr/local/bin/argocd https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64
+          chmod +x /usr/local/bin/argocd
+      
+      - name: Get Argo CD admin password
+        id: argocd-password
+        run: |
+          PASSWORD=$(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)
+          echo "password=$PASSWORD" >> $GITHUB_OUTPUT
+      
+      - name: Login to Argo CD
+        run: |
+          ARGOCD_SERVER=$(kubectl get svc argocd-server -n argocd -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+          argocd login $ARGOCD_SERVER --insecure --username admin --password ${{ steps.argocd-password.outputs.password }}
+      
+      - name: Apply Application manifests
+        run: |
+          kubectl apply -f manifests/example-applications.yaml
+      
+      - name: Sync all applications
+        if: github.event.inputs.app-name == ''
+        run: |
+          # Sync all applications
+          argocd app sync --all
+          argocd app wait --all --sync
+      
+      - name: Sync specific application
+        if: github.event.inputs.app-name != ''
+        run: |
+          argocd app sync ${{ github.event.inputs.app-name }}
+          argocd app wait ${{ github.event.inputs.app-name }} --sync
+      
+      - name: Get application status
+        run: |
+          echo "=== Argo CD Applications Status ==="
+          argocd app list
+
+  check-drift:
+    runs-on: ubuntu-latest
+    
+    permissions:
+      contents: read
+      id-token: write
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsRole
+          aws-region: ${{ env.AWS_REGION }}
+      
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ env.EKS_CLUSTER_NAME }}
+      
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v3
+      
+      - name: Install Argo CD CLI
+        run: |
+          curl -sSL -o /usr/local/bin/argocd https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64
+          chmod +x /usr/local/bin/argocd
+      
+      - name: Get Argo CD admin password
+        id: argocd-password
+        run: |
+          PASSWORD=$(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)
+          echo "password=$PASSWORD" >> $GITHUB_OUTPUT
+      
+      - name: Login to Argo CD
+        run: |
+          ARGOCD_SERVER=$(kubectl get svc argocd-server -n argocd -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+          argocd login $ARGOCD_SERVER --insecure --username admin --password ${{ steps.argocd-password.outputs.password }}
+      
+      - name: Check for configuration drift
+        run: |
+          echo "=== Checking for drift ==="
+          argocd app diff --all || true
+      
+      - name: Generate drift report
+        run: |
+          argocd app list --output json > /tmp/app-status.json
+          cat /tmp/app-status.json
+      
+      - name: Upload drift report
+        uses: actions/upload-artifact@v3
+        with:
+          name: drift-report
+          path: /tmp/app-status.json
