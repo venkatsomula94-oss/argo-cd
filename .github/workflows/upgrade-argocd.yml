@@ -35,8 +35,9 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsRole
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsArgoCD
           aws-region: ${{ env.AWS_REGION }}
+          audience: sts.amazonaws.com
       
       - name: Update kubeconfig
         run: |
@@ -113,8 +114,9 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsRole
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsArgoCD
           aws-region: ${{ env.AWS_REGION }}
+          audience: sts.amazonaws.com
       
       - name: Update kubeconfig
         run: |
